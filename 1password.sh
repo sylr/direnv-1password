@@ -26,6 +26,7 @@ from_op() {
     local _op_files=()
     local _op_options=()
     local _op_account=""
+    local _op_account_set=0
     local _op_stdin=0
     local _op_overwrite=1
     local _op_verbose=0
@@ -33,9 +34,16 @@ from_op() {
     [[ ${GITHUB_ACTIONS:-} == "true" ]] || _op_masking=0
     local _op_name_regex='[A-Za-z_][A-Za-z0-9_]*'
 
+    # `op` is the default. Where it is not installed, `opb`, the op-broker
+    # client (https://github.com/sylr/op-broker), resolves references through
+    # an `opbd` server on the tailnet instead.
+    local _op_backend=op
     if ! has op; then
-        log_error "1Password CLI 'op' not found"
-        return 1
+        if ! has opb; then
+            log_error "1Password CLI 'op' not found, nor op-broker client 'opb'"
+            return 1
+        fi
+        _op_backend=opb
     fi
 
     while [[ $# -gt 0 ]]; do
@@ -59,6 +67,7 @@ from_op() {
                 fi
                 _op_options+=(--account "$2")
                 _op_account="$2"
+                _op_account_set=1
                 shift 2
                 ;;
             --*)
@@ -112,6 +121,7 @@ from_op() {
     local _op_keys=()
     local _op_refs=()
     local _op_template=""
+    local _opb_template=""
     local _op_line _op_key
     while IFS= read -r _op_line; do
         # Trim whitespace, skip blank lines and comments.
@@ -134,6 +144,14 @@ from_op() {
         _op_keys+=("$_op_key")
         _op_refs+=("${_op_line#*=}")
         _op_template+="$_op_line"$'\n'"$_op_marker"$'\n'
+        # `opb inject` only accepts references enclosed in `{{ }}`, and ends a
+        # reference at the first `}}`: one inside the reference would make it
+        # look up a truncated reference and append the rest to the value.
+        if [[ $_op_backend == opb && ($_op_line == *"{{"* || $_op_line == *"}}"*) ]]; then
+            log_error "from_op: References passed to 'opb' cannot contain '{{' or '}}': $_op_key"
+            return 1
+        fi
+        _opb_template+="${_op_key}={{ ${_op_line#*=} }}"$'\n'"$_op_marker"$'\n'
     done <<<"$_op_input"
 
     if [[ ${#_op_keys[@]} -eq 0 ]]; then
@@ -149,8 +167,42 @@ from_op() {
     # so caching wins per variable even though `op-cached` takes only one
     # reference at a time. `op inject` stays the path when it is absent, and
     # DIRENV_1PASSWORD_NO_CACHE=1 forces it.
-    local _op_injected
-    if [[ ${DIRENV_1PASSWORD_NO_CACHE:-0} == 0 ]] && has op-cached; then
+    local _op_injected _op_status=0
+    if [[ $_op_backend == opb ]]; then
+        # One `opb inject` resolves every reference in one request, and its
+        # output has the same shape as `op inject`'s. `--account` needs opb
+        # v0.2.0: older versions fail on the unknown flag rather than read the
+        # broker's default account.
+        _op_injected="$(printf '%s' "$_opb_template" | opb inject ${_op_options[@]+"${_op_options[@]}"})" || _op_status=$?
+        case $_op_status in
+            0) ;;
+            2)
+                log_error "from_op: op-broker denied access to a reference"
+                return 1
+                ;;
+            3)
+                log_error "from_op: 1Password is locked or the request was not approved on the op-broker server"
+                return 1
+                ;;
+            4)
+                if [[ -n $_op_account ]]; then
+                    log_error "from_op: op-broker does not know the 1Password account '$_op_account'; use an account UUID or an alias configured on opbd"
+                else
+                    log_error "from_op: op-broker does not know the 1Password account; use an account UUID or an alias configured on opbd"
+                fi
+                return 1
+                ;;
+            *)
+                # `--account ''` counts too: older opb rejects the flag itself.
+                if [[ $_op_account_set -ne 0 ]]; then
+                    log_error "from_op: 1Password injection through 'opb' failed; --account needs opb v0.2.0 or newer"
+                else
+                    log_error "from_op: 1Password injection through 'opb' failed"
+                fi
+                return 1
+                ;;
+        esac
+    elif [[ ${DIRENV_1PASSWORD_NO_CACHE:-0} == 0 ]] && has op-cached; then
         local _op_idx _op_value
         _op_injected=""
         for ((_op_idx = 0; _op_idx < ${#_op_keys[@]}; _op_idx++)); do

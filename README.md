@@ -90,10 +90,23 @@ Set `DIRENV_1PASSWORD_NO_CACHE=1` to force the `op inject` path even when `op-ca
 
 ---
 
+## op-broker
+
+On a machine without `op`, `from_op` resolves references through [`opb`](https://github.com/sylr/op-broker), the op-broker client, if it is on `PATH`. `opb` sends them to an `opbd` server on your tailnet, which reads them with the 1Password app on its own Mac. Where `op` is installed, `from_op` uses it, or `op-cached`, as described above, and ignores `opb`. `op-cached` and `DIRENV_1PASSWORD_NO_CACHE` only apply where `op` is installed.
+
+All references go to `opbd` in one `opb inject` request, so values come out exactly as they do with `op inject`. A few things differ:
+
+- `--account` is passed to `opb`, which needs v0.2.0 or newer. It takes an account UUID or an alias configured on `opbd`, not a sign-in address such as `my.1password.com` or a user ID. Without `--account`, `opb` picks the account by its own rules: `OPB_ACCOUNT`, then the context's account, then the server's default. A context's account is skipped when `OPB_SERVER` or `--server` overrides its server.
+- `opbd` rejects a request with more than 100 references.
+- A reference cannot contain `{{` or `}}`, which `opb` would misread.
+- If 1Password is locked, the request is not approved on the server in time, or the server does not know the account, `from_op` fails and says so.
+
+---
+
 ## Requirements
 
 - [direnv](https://direnv.net). Might/should work with any somehow recent v2 version. Developed initially with v2.30.
-- [1Password CLI 2.x](https://support.1password.com/command-line/) (`op`).
+- [1Password CLI 2.x](https://support.1password.com/command-line/) (`op`), or the [op-broker](#op-broker) client (`opb`).
 - Bash 3.2 or newer. Tested in CI with Bash 3.2, 4.4 and 5.
 - Optionally [`op-cached`](https://github.com/sylr/op-cached), for [caching](#caching). macOS only.
 

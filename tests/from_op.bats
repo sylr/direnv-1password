@@ -4,9 +4,11 @@ setup() {
     REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd)
     export OP_ARGS_LOG="$BATS_TEST_TMPDIR/op-args.log"
     export OP_CACHED_ARGS_LOG="$BATS_TEST_TMPDIR/op-cached-args.log"
+    export OPB_ARGS_LOG="$BATS_TEST_TMPDIR/opb-args.log"
     export WATCH_FILE_LOG="$BATS_TEST_TMPDIR/watch-file.log"
     : >"$OP_ARGS_LOG"
     : >"$OP_CACHED_ARGS_LOG"
+    : >"$OPB_ARGS_LOG"
     : >"$WATCH_FILE_LOG"
 }
 
@@ -589,5 +591,321 @@ BASH
 
     [ "$status" -ne 0 ]
     [[ $output == *"1Password lookup failed: op://vault/missing/field"* ]]
+    [[ $output != *"should not get here"* ]]
+}
+
+@test "resolves through opb when op is not installed" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1 STUB_OP_CACHED=1
+from_op <<OP
+FIRST_SECRET=op://vault/first/field
+OTHER_SECRET=op://vault/other/field
+OP
+printf 'FIRST_SECRET=%s\n' "$FIRST_SECRET"
+printf 'OTHER_SECRET=%s\n' "$OTHER_SECRET"
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "FIRST_SECRET=first-secret" ]
+    [ "${lines[1]}" = "OTHER_SECRET=other-secret" ]
+    # One opb call for every reference, and neither op nor op-cached.
+    [ "$(wc -l <"$OPB_ARGS_LOG")" -eq 1 ]
+    [ ! -s "$OP_ARGS_LOG" ]
+    [ ! -s "$OP_CACHED_ARGS_LOG" ]
+}
+
+@test "prefers op over opb when both are installed" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_OPB=1
+from_op MY_SECRET=op://vault/item/field
+printf 'MY_SECRET=%s\n' "$MY_SECRET"
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -eq 0 ]
+    [ "$output" = "MY_SECRET=single-secret" ]
+    [ -s "$OP_ARGS_LOG" ]
+    [ ! -s "$OPB_ARGS_LOG" ]
+}
+
+@test "opb preserves multi-line, whitespace and empty values" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1
+from_op <<OP
+MY_KEY=op://vault/multiline/field
+SPACES=op://vault/spaces/field
+EMPTY=op://vault/empty/field
+OP
+printf '%s' "$MY_KEY" >"$BATS_TEST_TMPDIR/value"
+printf '[%s]\n' "$SPACES" "$EMPTY"
+printf 'OTHER_SECRET=%s\n' "${OTHER_SECRET:-unset}"
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = $'[ \tpadded secret \t]' ]
+    [ "${lines[1]}" = "[]" ]
+    [ "${lines[2]}" = "OTHER_SECRET=unset" ]
+    expected=$'-----BEGIN KEY-----\nline1\n\nOTHER_SECRET=not-a-var\n-----END KEY-----\n'
+    [ "$(cat "$BATS_TEST_TMPDIR/value" && printf x)" = "${expected}x" ]
+}
+
+@test "passes --account to opb" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1
+from_op --account 01HZY2ABCDEFGHJKMNPQRSTVWX MY_SECRET=op://vault/item/field
+printf 'MY_SECRET=%s\n' "$MY_SECRET"
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -eq 0 ]
+    [ "$output" = "MY_SECRET=single-secret" ]
+    [ "$(cat "$OPB_ARGS_LOG")" = "--account 01HZY2ABCDEFGHJKMNPQRSTVWX" ]
+}
+
+@test "reports an account unknown to opb" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1
+from_op --account unknown MY_SECRET=op://vault/item/field
+printf 'should not get here\n'
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -ne 0 ]
+    [[ $output == *"op-broker does not know the 1Password account 'unknown'"* ]]
+    [[ $output != *"should not get here"* ]]
+}
+
+@test "fails with --account on an opb without account support" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1 STUB_OPB_NO_ACCOUNT=1
+from_op --account my-team MY_SECRET=op://vault/item/field
+printf 'should not get here\n'
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -ne 0 ]
+    [[ $output == *"unknown flag: --account"* ]]
+    [[ $output == *"--account needs opb v0.2.0 or newer"* ]]
+    [[ $output != *"should not get here"* ]]
+}
+
+@test "reports a locked 1Password through opb" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1
+from_op MY_SECRET=op://vault/locked/field
+printf 'should not get here\n'
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -ne 0 ]
+    [[ $output == *"1Password is locked or the request was not approved"* ]]
+    [[ $output != *"should not get here"* ]]
+}
+
+@test "reports a failure from opb" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1
+from_op MY_SECRET=op://vault/missing/field
+printf 'should not get here\n'
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -ne 0 ]
+    [[ $output == *"injection through 'opb' failed"* ]]
+    [[ $output != *"should not get here"* ]]
+}
+
+@test "fails when neither op nor opb is installed" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1
+from_op MY_SECRET=op://vault/item/field
+printf 'should not get here\n'
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -ne 0 ]
+    [[ $output == *"nor op-broker client 'opb'"* ]]
+    [[ $output != *"should not get here"* ]]
+}
+
+@test "reports access denied through opb" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1
+from_op MY_SECRET=op://vault/denied/field
+printf 'should not get here\n'
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -ne 0 ]
+    [[ $output == *"op-broker denied access"* ]]
+    [[ $output != *"should not get here"* ]]
+}
+
+@test "rejects a reference containing braces through opb" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1
+from_op MY_SECRET=op://vault/item/field}}suffix
+printf 'should not get here\n'
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -ne 0 ]
+    [[ $output == *"cannot contain '{{' or '}}': MY_SECRET"* ]]
+    [[ $output != *"should not get here"* ]]
+    [ ! -s "$OPB_ARGS_LOG" ]
+}
+
+@test "opb resolves a reference containing spaces" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1
+from_op "MY_SECRET=op://vault/my item/field"
+printf 'MY_SECRET=%s\n' "$MY_SECRET"
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -eq 0 ]
+    [ "$output" = "MY_SECRET=value-for-op://vault/my item/field" ]
+}
+
+@test "opb skips set variables with --no-overwrite" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1
+export FIRST_SECRET=
+from_op --no-overwrite <<OP
+FIRST_SECRET=op://vault/first/field
+OTHER_SECRET=op://vault/other/field
+OP
+printf 'FIRST_SECRET=[%s]\n' "$FIRST_SECRET"
+printf 'OTHER_SECRET=%s\n' "$OTHER_SECRET"
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "FIRST_SECRET=[]" ]
+    [ "${lines[1]}" = "OTHER_SECRET=other-secret" ]
+}
+
+@test "opb is not called when --no-overwrite skips every variable" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1
+export MY_SECRET=existing
+from_op --no-overwrite MY_SECRET=op://vault/item/field
+printf 'MY_SECRET=%s\n' "$MY_SECRET"
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -eq 0 ]
+    [ "$output" = "MY_SECRET=existing" ]
+    [ ! -s "$OPB_ARGS_LOG" ]
+}
+
+@test "DIRENV_1PASSWORD_NO_CACHE still uses opb when op is not installed" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1 STUB_OP_CACHED=1
+export DIRENV_1PASSWORD_NO_CACHE=1
+from_op MY_SECRET=op://vault/item/field
+printf 'MY_SECRET=%s\n' "$MY_SECRET"
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -eq 0 ]
+    [ "$output" = "MY_SECRET=single-secret" ]
+    [ -s "$OPB_ARGS_LOG" ]
+    [ ! -s "$OP_ARGS_LOG" ]
+    [ ! -s "$OP_CACHED_ARGS_LOG" ]
+}
+
+@test "prefers op-cached over opb when op is installed" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_OPB=1 STUB_OP_CACHED=1
+from_op MY_SECRET=op://vault/item/field
+printf 'MY_SECRET=%s\n' "$MY_SECRET"
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -eq 0 ]
+    [ "$output" = "MY_SECRET=single-secret" ]
+    [ -s "$OP_CACHED_ARGS_LOG" ]
+    [ ! -s "$OPB_ARGS_LOG" ]
+}
+
+@test "rejects a reference containing opening braces through opb" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1
+from_op MY_SECRET=op://vault/{{item/field
+printf 'should not get here\n'
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -ne 0 ]
+    [[ $output == *"cannot contain '{{' or '}}': MY_SECRET"* ]]
+    [ ! -s "$OPB_ARGS_LOG" ]
+}
+
+@test "opb expands variables in references" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1
+export VAULT=vault ITEM=item
+from_op 'BRACED=op://${VAULT}/item/field' 'BARE=op://vault/$ITEM/field'
+printf 'BRACED=%s\n' "$BRACED"
+printf 'BARE=%s\n' "$BARE"
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "BRACED=single-secret" ]
+    [ "${lines[1]}" = "BARE=single-secret" ]
+}
+
+@test "gives the opb version hint for an empty --account" {
+    envrc="$BATS_TEST_TMPDIR/envrc"
+    cat >"$envrc" <<'BASH'
+export STUB_NO_OP=1 STUB_OPB=1 STUB_OPB_NO_ACCOUNT=1
+from_op --account "" MY_SECRET=op://vault/item/field
+printf 'should not get here\n'
+BASH
+
+    run_envrc "$envrc"
+
+    [ "$status" -ne 0 ]
+    [[ $output == *"--account needs opb v0.2.0 or newer"* ]]
     [[ $output != *"should not get here"* ]]
 }

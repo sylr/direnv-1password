@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- Resolve secrets through [`opb`](https://github.com/sylr/op-broker) when `op` is not installed. `--account` is passed to `opb`, and needs opb v0.2.0 or newer.
+
 ## 1.2.0+sylr.1
 
 Fork of [tmatilai/direnv-1password](https://github.com/tmatilai/direnv-1password) 1.2.0.

@@ -12,8 +12,8 @@ Example `.envrc`:
 
 ```bash
 # Download the latest version. See below for other installation methods.
-source_url "https://github.com/sylr/direnv-1password/raw/v1.2.0+sylr.1/1password.sh" \
-    "sha256-VdFCutASAHGAE5OZWRK/liImAp4V/q4bZ/Vg6d62N98="
+source_url "https://github.com/sylr/direnv-1password/raw/v1.2.0+sylr.2/1password.sh" \
+    "sha256-9aNGybLIceyztPWneWRx2kMma92UprJrGEJF6aQ/uQI="
 
 # Fetch one secret and export it into the specified environment variable
 from_op MY_SECRET=op://vault/item/field

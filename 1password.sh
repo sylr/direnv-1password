@@ -4,7 +4,7 @@
 # 1Password helpers for direnv configuration.
 #
 # VERSION:
-#    1.2.0+sylr.1
+#    1.2.0+sylr.2
 #
 # HOMEPAGE:
 #     https://github.com/tmatilai/direnv-1password
